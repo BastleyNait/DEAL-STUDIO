@@ -1,0 +1,114 @@
+"""Recortador local de REVOLT.
+
+    python -m studio                 # escucha la cola de flyers del dashboard
+    python -m studio foto.jpg out.png  # recorta una foto suelta (prueba)
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+import threading
+import time
+from pathlib import Path
+
+import requests
+from dotenv import load_dotenv
+
+from .cutout import Cutter
+from .supabase_api import Supabase
+
+ROOT = Path(__file__).resolve().parent.parent
+HEARTBEAT_SECONDS = 20
+
+
+def log(msg: str) -> None:
+    print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
+
+
+def cut_file(src: str, dst: str) -> None:
+    cutter = Cutter(os.getenv("STUDIO_MODEL", "birefnet-general"))
+    t = time.time()
+    result = cutter.cut(Path(src).read_bytes())
+    Path(dst).write_bytes(result.png)
+    log(f"{dst}: {result.width}x{result.height} en {time.time() - t:.1f}s" + (f" — ojo: {result.note}" if result.note else ""))
+
+
+def serve() -> None:
+    url = os.getenv("SUPABASE_URL")
+    key = os.getenv("SUPABASE_SERVICE_ROLE_KEY")
+    if not url or not key:
+        sys.exit("Faltan SUPABASE_URL y SUPABASE_SERVICE_ROLE_KEY en el .env (ver .env.example).")
+    poll = float(os.getenv("STUDIO_POLL_SECONDS", "4"))
+    db = Supabase(url, key)
+
+    log("Cargando el modelo de recorte (la primera vez lo descarga, ~1GB)...")
+    cutter = Cutter(os.getenv("STUDIO_MODEL", "birefnet-general"))
+    db.requeue_stuck()
+
+    state = {"value": "idle"}
+    stop = threading.Event()
+
+    def beat() -> None:
+        while not stop.is_set():
+            try:
+                db.heartbeat(state["value"])
+            except Exception as err:  # noqa: BLE001 — un latido perdido no corta nada
+                log(f"Latido falló: {err}")
+            stop.wait(HEARTBEAT_SECONDS)
+
+    threading.Thread(target=beat, daemon=True).start()
+    log("Recortador listo: esperando flyers del dashboard (Ctrl+C para salir).")
+
+    try:
+        while True:
+            try:
+                flyer = db.next_queued()
+            except Exception as err:  # noqa: BLE001
+                log(f"No se pudo leer la cola: {err}")
+                time.sleep(poll * 3)
+                continue
+            if not flyer or not db.claim(flyer):
+                time.sleep(poll)
+                continue
+
+            state["value"] = "working"
+            t = time.time()
+            try:
+                photo = requests.get(flyer["source_url"], timeout=60)
+                photo.raise_for_status()
+                result = cutter.cut(photo.content)
+                cutout_url = db.upload_cutout(flyer["id"], result.png)
+                db.finish(flyer["id"], cutout_url, result.note)
+                log(f"Flyer {flyer['id'][:8]} recortado en {time.time() - t:.0f}s" + (f" — ojo: {result.note}" if result.note else ""))
+            except Exception as err:  # noqa: BLE001
+                log(f"Flyer {flyer['id'][:8]} falló: {err}")
+                try:
+                    db.fail(flyer["id"], str(err))
+                except Exception as err2:  # noqa: BLE001
+                    log(f"Y no se pudo marcar como fallido: {err2}")
+            finally:
+                state["value"] = "idle"
+    except KeyboardInterrupt:
+        log("Saliendo.")
+    finally:
+        stop.set()
+        try:
+            db.heartbeat("off")
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def main() -> None:
+    load_dotenv(ROOT / ".env")
+    args = sys.argv[1:]
+    if len(args) == 2:
+        cut_file(*args)
+    elif not args:
+        serve()
+    else:
+        sys.exit(__doc__)
+
+
+if __name__ == "__main__":
+    main()
