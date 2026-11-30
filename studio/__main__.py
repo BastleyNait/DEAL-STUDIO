@@ -57,6 +57,14 @@ def serve() -> None:
                 log(f"Latido falló: {err}")
             stop.wait(HEARTBEAT_SECONDS)
 
+    def set_state(value: str) -> None:
+        """Cambia el estado y lo avisa al toque (sin esperar el próximo latido)."""
+        state["value"] = value
+        try:
+            db.heartbeat(value)
+        except Exception:  # noqa: BLE001
+            pass
+
     threading.Thread(target=beat, daemon=True).start()
     log("Recortador listo: esperando flyers del dashboard (Ctrl+C para salir).")
 
@@ -72,7 +80,7 @@ def serve() -> None:
                 time.sleep(poll)
                 continue
 
-            state["value"] = "working"
+            set_state("working")
             t = time.time()
             try:
                 photo = requests.get(flyer["source_url"], timeout=60)
@@ -88,7 +96,7 @@ def serve() -> None:
                 except Exception as err2:  # noqa: BLE001
                     log(f"Y no se pudo marcar como fallido: {err2}")
             finally:
-                state["value"] = "idle"
+                set_state("idle")
     except KeyboardInterrupt:
         log("Saliendo.")
     finally:
@@ -100,6 +108,8 @@ def serve() -> None:
 
 
 def main() -> None:
+    # La consola de Windows no es UTF-8 por defecto: sin esto, "—" y tildes salen como �.
+    sys.stdout.reconfigure(encoding="utf-8")  # type: ignore[attr-defined]
     load_dotenv(ROOT / ".env")
     args = sys.argv[1:]
     if len(args) == 2:
