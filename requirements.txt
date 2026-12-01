@@ -1,4 +1,7 @@
-rembg[cpu]==2.0.88
+rembg==2.0.88
+# GPU en Windows (AMD, NVIDIA o Intel) vía DirectML; si no hay GPU corre igual en CPU.
+onnxruntime-directml==1.24.4; sys_platform == "win32"
+onnxruntime>=1.23.2; sys_platform != "win32"
 pillow==13.0.0
 numpy>=2.0
 scipy>=1.13

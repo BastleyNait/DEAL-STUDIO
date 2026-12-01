@@ -30,20 +30,50 @@ class Cutout:
 
 
 class Cutter:
-    def __init__(self, model: str = "birefnet-general") -> None:
-        # rembg tarda en importarse (onnxruntime); solo cuando se usa.
-        from rembg import new_session
+    """Recorta con la GPU si hay una (DirectML en Windows: AMD, NVIDIA o Intel;
+    o CUDA) y si no, o si la GPU falla, con el CPU. El resultado es el mismo:
+    en una RX 7900 XT la máscara sale idéntica, en ~0.6 s en vez de 10-45 s.
 
-        self._session = new_session(model)
+    STUDIO_DEVICE=auto (por defecto) | gpu | cpu
+    """
 
-    def cut(self, photo: bytes) -> Cutout:
+    def __init__(self, model: str = "birefnet-general", device: str = "auto") -> None:
+        self._model = model
+        self._session = None
+        self.device = "cpu"
+        if device != "cpu":
+            gpu = _gpu_provider()
+            if gpu:
+                try:
+                    self._session = _new_session(model, [gpu, "CPUExecutionProvider"])
+                    self.device = "gpu"
+                except Exception as err:  # noqa: BLE001
+                    print(f"  La GPU no arrancó ({_err_text(err)}); sigo con el CPU.")
+            elif device == "gpu":
+                print("  No encontré GPU compatible; sigo con el CPU.")
+        if self._session is None:
+            self._session = _new_session(model, ["CPUExecutionProvider"])
+
+    def _mask(self, image: Image.Image) -> Image.Image:
         from rembg import remove
 
+        try:
+            return remove(image, session=self._session, only_mask=True).convert("L")
+        except Exception as err:  # noqa: BLE001
+            if self.device != "gpu":
+                raise
+            # La GPU falló a mitad de camino: el resto del día, CPU.
+            print(f"  La GPU falló ({_err_text(err)}); paso al CPU.")
+            self._session = _new_session(self._model, ["CPUExecutionProvider"])
+            self.device = "cpu"
+            return remove(image, session=self._session, only_mask=True).convert("L")
+
+    def cut(self, photo: bytes) -> Cutout:
         image = Image.open(io.BytesIO(photo))
         image = _upright(image).convert("RGB")
         image.thumbnail((MAX_INPUT, MAX_INPUT))
 
-        mask = remove(image, session=self._session, only_mask=True).convert("L")
+        mask = self._mask(image)
         mask = _peel_rim(image, mask)
         mask = _clean_mask(mask)
 
@@ -68,6 +98,44 @@ class Cutter:
         out = io.BytesIO()
         rgba.save(out, "PNG", optimize=True)
         return Cutout(out.getvalue(), rgba.width, rgba.height, note)
+
+
+def _gpu_provider():
+    """El proveedor de GPU disponible, con las opciones que la hacen andar bien."""
+    import onnxruntime as ort
+
+    available = ort.get_available_providers()
+    if "CUDAExecutionProvider" in available:
+        return "CUDAExecutionProvider"
+    if "DmlExecutionProvider" in available:
+        # Sin "metacommands", el driver de AMD no compila los kernels propios
+        # de cada operación: con ellos la primera pasada pedía +5 GB de RAM y
+        # trababa la PC. Sin ellos usa ~1 GB y tarda lo mismo.
+        return ("DmlExecutionProvider", {"device_id": "0", "disable_metacommands": "true"})
+    return None
+
+
+def _new_session(model: str, providers: list):
+    # rembg tarda en importarse (onnxruntime); solo cuando se usa.
+    import onnxruntime as ort
+    from rembg import new_session
+
+    opts = ort.SessionOptions()
+    opts.log_severity_level = 3
+    if providers[0] != "CPUExecutionProvider":
+        # Lo que pide DirectML; y sin optimizar el grafo, que también inflaba la RAM.
+        opts.enable_mem_pattern = False
+        opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+        opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_DISABLE_ALL
+    return new_session(model, sess_opts=opts, providers=providers)
+
+
+def _err_text(err: Exception) -> str:
+    # Los errores de DirectML vienen del sistema en español (cp1252) y Python
+    # no los puede leer como UTF-8.
+    if isinstance(err, UnicodeDecodeError):
+        return err.object.decode("cp1252", "replace").strip()[:200]
+    return str(err)[:200]
 
 
 def _upright(image: Image.Image) -> Image.Image:

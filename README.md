@@ -18,7 +18,7 @@ DEAL-WEB /api/flyer  ◀── recorte + specs ──  imagen 1080×1080 final
 El modelo de recorte (BiRefNet, ~1GB) no entra en una función de la nube. Se
 probó contra IS-Net (`@imgly/background-removal-node`) con 16 fotos reales de la
 tienda: IS-Net dejaba el teclado semitransparente y borraba pantallas claras.
-BiRefNet las recortó bien todas (10–45 s por foto en CPU).
+BiRefNet las recortó bien todas. Con GPU (DirectML: AMD, NVIDIA o Intel) tarda ~3 s por foto; sin GPU, 10–45 s en CPU. `STUDIO_DEVICE=auto|gpu|cpu` en el .env (por defecto auto: si la GPU falla, sigue en CPU).
 
 ## Uso
 

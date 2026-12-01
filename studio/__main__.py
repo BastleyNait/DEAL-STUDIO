@@ -27,7 +27,7 @@ def log(msg: str) -> None:
 
 
 def cut_file(src: str, dst: str) -> None:
-    cutter = Cutter(os.getenv("STUDIO_MODEL", "birefnet-general"))
+    cutter = Cutter(os.getenv("STUDIO_MODEL", "birefnet-general"), os.getenv("STUDIO_DEVICE", "auto"))
     t = time.time()
     result = cutter.cut(Path(src).read_bytes())
     Path(dst).write_bytes(result.png)
@@ -43,7 +43,7 @@ def serve() -> None:
     db = Supabase(url, key)
 
     log("Cargando el modelo de recorte (la primera vez lo descarga, ~1GB)...")
-    cutter = Cutter(os.getenv("STUDIO_MODEL", "birefnet-general"))
+    cutter = Cutter(os.getenv("STUDIO_MODEL", "birefnet-general"), os.getenv("STUDIO_DEVICE", "auto"))
     db.requeue_stuck()
 
     state = {"value": "idle"}
@@ -66,7 +66,7 @@ def serve() -> None:
             pass
 
     threading.Thread(target=beat, daemon=True).start()
-    log("Recortador listo: esperando flyers del dashboard (Ctrl+C para salir).")
+    log(f"Recortador listo en {'GPU' if cutter.device == 'gpu' else 'CPU'}: esperando flyers del dashboard (Ctrl+C para salir).")
 
     try:
         while True:
@@ -88,7 +88,7 @@ def serve() -> None:
                 result = cutter.cut(photo.content)
                 cutout_url = db.upload_cutout(flyer["id"], result.png)
                 db.finish(flyer["id"], cutout_url, result.note)
-                log(f"Flyer {flyer['id'][:8]} recortado en {time.time() - t:.0f}s" + (f" — ojo: {result.note}" if result.note else ""))
+                log(f"Flyer {flyer['id'][:8]} recortado en {time.time() - t:.1f}s" + (f" — ojo: {result.note}" if result.note else ""))
             except Exception as err:  # noqa: BLE001
                 log(f"Flyer {flyer['id'][:8]} falló: {err}")
                 try:

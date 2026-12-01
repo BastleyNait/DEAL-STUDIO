@@ -62,22 +62,37 @@ def peel_background_rim(
         return alpha, info
     keep = []
     min_size = max(50, int(0.0005 * solid.sum()))
-    base_pieces = _pieces(solid, min_size)
+    base_pieces = None
     lum = rgb.astype(np.float32) @ np.array([0.299, 0.587, 0.114], np.float32)
+    sizes = np.bincount(labels.ravel(), minlength=n + 1)
+    boxes = ndimage.find_objects(labels)
+    pad = 6
     for i in peel_ids:
-        comp = labels == i
-        inner = ndimage.binary_dilation(comp, iterations=4) & solid & ~bglike
+        # Pedacitos de unos px no se notan: no vale la pena revisarlos.
+        if sizes[i] < 50:
+            continue
+        # Todo se mira dentro del recuadro de la franja (no en la foto entera).
+        sy, sx = boxes[i - 1]
+        y0, y1 = max(sy.start - pad, 0), min(sy.stop + pad, h)
+        x0, x1 = max(sx.start - pad, 0), min(sx.stop + pad, w)
+        comp = labels[y0:y1, x0:x1] == i
+        inner = ndimage.binary_dilation(comp, iterations=4) & solid[y0:y1, x0:x1] & ~bglike[y0:y1, x0:x1]
         if inner.sum() < 20:
             continue
         # 4. Solo franjas MÁS CLARAS que la laptop pegada a ellas: sobre el fondo
         # oscuro de la plantilla una franja oscura no se nota, una clara sí. Y
         # una franja oscura junto a una sombra oscura es ambigua (borde o sombra).
-        if float(lum[comp].mean()) - float(lum[inner].mean()) < min_contrast:
+        box_lum = lum[y0:y1, x0:x1]
+        if float(box_lum[comp].mean()) - float(box_lum[inner].mean()) < min_contrast:
             continue
         # 5. Sacarla no puede partir la silueta: si debajo de la "franja" queda
         # otra parte del recorte (p. ej. el borde inferior de la base), la
-        # franja era de la laptop.
-        if _pieces(solid & ~comp, min_size) > base_pieces:
+        # franja era de la laptop. (Pocas franjas llegan hasta acá.)
+        if base_pieces is None:
+            base_pieces = _pieces(solid, min_size)
+        without = solid.copy()
+        without[y0:y1, x0:x1] &= ~comp
+        if _pieces(without, min_size) > base_pieces:
             continue
         keep.append(i)
     peel_ids = np.array(keep, dtype=idx.dtype)
