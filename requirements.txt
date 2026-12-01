@@ -1,4 +1,6 @@
 rembg[cpu]==2.0.88
 pillow==13.0.0
+numpy>=2.0
+scipy>=1.13
 requests>=2.32
 python-dotenv>=1.0

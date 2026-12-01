@@ -43,7 +43,8 @@ class Cutter:
         image = _upright(image).convert("RGB")
         image.thumbnail((MAX_INPUT, MAX_INPUT))
 
-        mask = remove(image, session=self._session, only_mask=True)
+        mask = remove(image, session=self._session, only_mask=True).convert("L")
+        mask = _peel_rim(image, mask)
         mask = _clean_mask(mask)
 
         rgba = image.copy()
@@ -74,6 +75,22 @@ def _upright(image: Image.Image) -> Image.Image:
     from PIL import ImageOps
 
     return ImageOps.exif_transpose(image)
+
+
+def _peel_rim(image: Image.Image, mask: Image.Image) -> Image.Image:
+    """Saca franjas claras del fondo pegadas al contorno (ver rim.py). Si algo
+    falla, sigue con la máscara del modelo tal cual: es una mejora, no un paso
+    del que dependa el recorte."""
+    try:
+        import numpy as np
+
+        from .rim import peel_background_rim
+
+        alpha, _ = peel_background_rim(np.asarray(image), np.asarray(mask))
+        return Image.fromarray(alpha)
+    except Exception as err:  # noqa: BLE001
+        print(f"  (no se pudo limpiar el borde: {err})")
+        return mask
 
 
 def _clean_mask(mask: Image.Image) -> Image.Image:
