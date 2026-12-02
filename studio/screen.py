@@ -81,18 +81,44 @@ def find_screen(a: np.ndarray) -> np.ndarray | None:
             region = ndimage.binary_fill_holes(labels == i + 1)
             quad = _quad(region)
             fill = region.sum() / max(_area(quad), 1.0)
-            # Tiene que llenar casi todo su cuadrilátero (una pantalla, no una mancha).
-            if fill < 0.9:
+            # Tiene que tener forma de pantalla: llenar la mayor parte de su
+            # cuadrilátero y llegar a sus lados en casi todo el largo. Una zona
+            # oscura de la imagen pegada al marco (la barra de tareas, la parte
+            # de arriba casi negra del fondo de REVOLT) se confunde con el marco
+            # y "muerde" un lado, así que basta con 3 de los 4 lados bien
+            # marcados; una mancha cualquiera no tiene lados rectos.
+            if fill < 0.8:
+                continue
+            support = _edge_support(region, quad)
+            if (support >= 0.6).sum() < 3:
                 continue
             # Arriba de la pantalla solo está el marco: el borde superior queda
             # pegado al borde de arriba de la tapa. Así no se toma por pantalla
             # una zona oscura que está DENTRO de la imagen de la pantalla.
             if not _touches_lid_top(quad, top, span):
                 continue
-            score = region.sum() * fill
+            score = region.sum() * support.mean()
             if best is None or score > best[0]:
                 best = (score, quad)
     return None if best is None else best[1]
+
+
+def _edge_support(region: np.ndarray, quad: np.ndarray, samples: int = 120, inset: float = 5.0) -> np.ndarray:
+    """Para cada lado del cuadrilátero, qué parte de su largo tiene la región justo adentro."""
+    near = ndimage.binary_dilation(region, iterations=3)
+    h, w = region.shape
+    center = quad.mean(axis=0)
+    out = []
+    for k in range(4):
+        p, q = quad[k], quad[(k + 1) % 4]
+        t = np.linspace(0.05, 0.95, samples)[:, None]
+        pts = p + (q - p) * t
+        towards = center - pts
+        pts = pts + towards / np.maximum(np.linalg.norm(towards, axis=1, keepdims=True), 1e-6) * inset
+        xs = np.clip(pts[:, 0].round().astype(int), 0, w - 1)
+        ys = np.clip(pts[:, 1].round().astype(int), 0, h - 1)
+        out.append(near[ys, xs].mean())
+    return np.array(out)
 
 
 def _touches_lid_top(quad: np.ndarray, top: np.ndarray, span: float, max_gap: float = 0.08) -> bool:
