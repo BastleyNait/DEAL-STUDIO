@@ -36,11 +36,17 @@ class Supabase:
         )
         return bool(rows)
 
-    def finish(self, flyer_id: str, cutout_url: str, note: str | None) -> None:
+    def finish(self, flyer_id: str, cutout_url: str, note: str | None, plain_url: str | None = None) -> None:
         self._rest(
             "PATCH",
             f"flyers?id=eq.{flyer_id}",
-            json={"status": "ready", "cutout_url": cutout_url, "cutout_note": note, "error": None},
+            json={
+                "status": "ready",
+                "cutout_url": cutout_url,
+                "cutout_plain_url": plain_url,
+                "cutout_note": note,
+                "error": None,
+            },
         )
 
     def fail(self, flyer_id: str, error: str) -> None:
@@ -50,9 +56,9 @@ class Supabase:
         """Al arrancar: lo que quedó en 'cutting' (se cerró a mitad) vuelve a la cola."""
         self._rest("PATCH", "flyers?status=eq.cutting", json={"status": "queued"})
 
-    def upload_cutout(self, flyer_id: str, png: bytes) -> str:
+    def upload_cutout(self, flyer_id: str, png: bytes, suffix: str = "") -> str:
         # Nombre con la hora: si se rehace el recorte, la URL cambia y nadie ve el viejo en caché.
-        path = f"cutouts/{flyer_id}-{int(datetime.now().timestamp())}.png"
+        path = f"cutouts/{flyer_id}-{int(datetime.now().timestamp())}{suffix}.png"
         res = self._http.post(
             f"{self.url}/storage/v1/object/flyers/{path}",
             data=png,

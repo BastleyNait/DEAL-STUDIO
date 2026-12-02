@@ -87,8 +87,10 @@ def serve() -> None:
                 photo.raise_for_status()
                 result = cutter.cut(photo.content)
                 cutout_url = db.upload_cutout(flyer["id"], result.png)
-                db.finish(flyer["id"], cutout_url, result.note)
-                log(f"Flyer {flyer['id'][:8]} recortado en {time.time() - t:.1f}s" + (f" — ojo: {result.note}" if result.note else ""))
+                plain_url = db.upload_cutout(flyer["id"], result.plain_png, "-sin-fondo") if result.plain_png else None
+                db.finish(flyer["id"], cutout_url, result.note, plain_url)
+                screen = "con fondo REVOLT" if plain_url else "pantalla no encontrada"
+                log(f"Flyer {flyer['id'][:8]} recortado en {time.time() - t:.1f}s ({screen})" + (f" — ojo: {result.note}" if result.note else ""))
             except Exception as err:  # noqa: BLE001
                 log(f"Flyer {flyer['id'][:8]} falló: {err}")
                 try:

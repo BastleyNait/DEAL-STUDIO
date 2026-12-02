@@ -27,6 +27,9 @@ class Cutout:
     height: int
     # Aviso si el recorte se ve dudoso; None si está bien.
     note: str | None
+    # El recorte tal cual (sin el fondo de REVOLT en la pantalla), si se le puso
+    # el fondo; None si no se encontró la pantalla (entonces `png` es el único).
+    plain_png: bytes | None = None
 
 
 class Cutter:
@@ -95,9 +98,28 @@ class Cutter:
         rgba = rgba.crop(box)
         rgba.thumbnail((MAX_OUTPUT, MAX_OUTPUT), Image.LANCZOS)
 
-        out = io.BytesIO()
-        rgba.save(out, "PNG", optimize=True)
-        return Cutout(out.getvalue(), rgba.width, rgba.height, note)
+        plain = _png(rgba)
+        with_wallpaper = _wallpaper(rgba)
+        if with_wallpaper is None:
+            return Cutout(plain, rgba.width, rgba.height, note)
+        return Cutout(_png(with_wallpaper), rgba.width, rgba.height, note, plain_png=plain)
+
+
+def _png(image: Image.Image) -> bytes:
+    out = io.BytesIO()
+    image.save(out, "PNG", optimize=True)
+    return out.getvalue()
+
+
+def _wallpaper(rgba: Image.Image) -> Image.Image | None:
+    """El fondo de REVOLT en la pantalla; si algo falla, el recorte sigue sin él."""
+    try:
+        from .screen import put_revolt_wallpaper
+
+        return put_revolt_wallpaper(rgba)
+    except Exception as err:  # noqa: BLE001
+        print(f"No se pudo poner el fondo de pantalla: {err}", flush=True)
+        return None
 
 
 def _gpu_provider():
