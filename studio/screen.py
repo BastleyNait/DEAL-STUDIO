@@ -38,6 +38,7 @@ def put_revolt_wallpaper(rgba: Image.Image) -> Image.Image | None:
     quad = find_screen(a)
     if quad is None:
         return None
+    quad = refine_edges(a, quad)
     quad = quad * (rgba.width / small.width)
     wall = np.asarray(Image.open(WALLPAPER).convert("RGB"))
     out = _paste(np.asarray(rgba.convert("RGBA")), quad, wall)
@@ -101,6 +102,109 @@ def find_screen(a: np.ndarray) -> np.ndarray | None:
             if best is None or score > best[0]:
                 best = (score, quad)
     return None if best is None else best[1]
+
+
+def refine_edges(a: np.ndarray, quad: np.ndarray, inward: float = 0.09, outward: float = 0.04, samples: int = 90) -> np.ndarray:
+    """Ajusta cada lado del cuadrilátero al borde real entre marco y pantalla.
+
+    El marco no siempre es negro parejo: con brillos, o con una franja más
+    clara en un costado, partes de él no pasan el umbral de `find_screen` y se
+    toman por pantalla; el cuadro sale torcido y el fondo se pegaba encima del
+    marco (o quedaba corto y se veía la pantalla vieja).
+
+    Para cada lado: en `samples` puntos a lo largo de él se recorre la normal
+    desde `outward` (del alto/ancho de la pantalla) afuera hasta `inward`
+    adentro; se busca el marco (oscuro y gris) y el borde es donde deja de
+    serlo, o donde cambia de color de golpe: la barra de tareas de Windows
+    también es oscura y gris, pero de otro tono, y es parte de la pantalla. Por esos puntos se traza la recta que mejor
+    pasa (descartando los que se alejan: brillos, partes oscuras de la imagen).
+    Si en un lado no hay suficientes puntos claros, ese lado queda como estaba.
+    """
+    rgb = a[..., :3]
+    alpha = a[..., 3]
+    center = quad.mean(axis=0)
+    width = (np.linalg.norm(quad[1] - quad[0]) + np.linalg.norm(quad[2] - quad[3])) / 2
+    height = (np.linalg.norm(quad[3] - quad[0]) + np.linalg.norm(quad[2] - quad[1])) / 2
+    lines = []
+    for k in range(4):
+        p, q = quad[k], quad[(k + 1) % 4]
+        length = max(np.linalg.norm(q - p), 1e-6)
+        d = (q - p) / length
+        n = np.array([-d[1], d[0]])
+        if np.dot(center - (p + q) / 2, n) < 0:
+            n = -n  # hacia adentro
+        span = height if k % 2 == 0 else width  # arriba/abajo miden contra el alto
+        offsets = np.arange(-max(int(span * outward), 4), max(int(span * inward), 4) + 1)
+        t = np.linspace(0.06, 0.94, samples)
+        base = p[None, :] + (q - p)[None, :] * t[:, None]
+        pts = base[:, None, :] + offsets[None, :, None] * n[None, None, :]  # (muestras, offsets, 2)
+        coords = [pts[..., 1].ravel(), pts[..., 0].ravel()]
+        col = np.stack([ndimage.map_coordinates(rgb[..., c], coords, order=1, mode="nearest") for c in range(3)], -1)
+        al = ndimage.map_coordinates(alpha, coords, order=1, mode="constant")
+        col = col.reshape(samples, len(offsets), 3)
+        al = al.reshape(samples, len(offsets))
+        lum = col @ np.array([0.299, 0.587, 0.114], np.float32)
+        mx, mn = col.max(-1), col.min(-1)
+        sat = np.where(mx > 0.02, (mx - mn) / np.maximum(mx, 1e-6), 0)
+        bezel = (al > 0.5) & (lum < 0.3) & (sat < 0.35)
+
+        found_t, found_o = [], []
+        for i in range(samples):
+            row = bezel[i]
+            j = 0
+            # Primero el marco: al menos 2 píxeles seguidos.
+            while j < len(row) - 1 and not (row[j] and row[j + 1]):
+                j += 1
+            if j >= len(row) - 1:
+                continue
+            # Se avanza mientras sea marco y no se aclare de golpe: la
+            # referencia se actualiza despacio (los brillos cambian de a poco);
+            # un salto a más claro que se mantiene es otra cosa (la barra de
+            # tareas, que también es oscura y gris).
+            ref_lum = float(lum[i, j])
+            while j < len(row) and row[j]:
+                # Solo cuenta si se aclara: del filo brillante de la tapa al
+                # marco mate el cambio es hacia lo oscuro, y eso sigue siendo marco.
+                if j + 2 < len(row) and all(lum[i, j + m] - ref_lum > 0.05 for m in range(3)):
+                    break
+                ref_lum = 0.8 * ref_lum + 0.2 * float(lum[i, j])
+                j += 1
+            if j < len(row):
+                found_t.append(t[i])
+                found_o.append(offsets[j])
+        if len(found_t) < 0.4 * samples:
+            lines.append((p, q))
+            continue
+        ft, fo = np.array(found_t), np.array(found_o, float)
+        keep = np.ones(len(ft), bool)
+        for _ in range(4):  # recta robusta: se descartan los puntos que se alejan
+            coef = np.polyfit(ft[keep], fo[keep], 1)
+            res = np.abs(np.polyval(coef, ft) - fo)
+            new_keep = res <= max(1.5, 2.5 * np.median(res[keep]))
+            if new_keep.sum() < 0.3 * samples or (new_keep == keep).all():
+                break
+            keep = new_keep
+        if keep.sum() < 0.3 * samples:
+            lines.append((p, q))
+            continue
+        o0, o1 = np.polyval(coef, 0.0) + 1.0, np.polyval(coef, 1.0) + 1.0  # +1 px: sin marco
+        lines.append((p + n * o0, q + n * o1))
+    out = []
+    for k in range(4):
+        # Esquina k = cruce del lado anterior (k-1) con el lado k.
+        (p1, q1), (p2, q2) = lines[k - 1], lines[k]
+        d1, d2 = q1 - p1, q2 - p2
+        m = np.array([d1, -d2]).T
+        try:
+            s1, _ = np.linalg.solve(m, p2 - p1)
+        except np.linalg.LinAlgError:
+            return quad
+        out.append(p1 + d1 * s1)
+    out = np.array(out)
+    # Por seguridad: si el ajuste deformó mucho el cuadro, mejor el original.
+    if not 0.8 * _area(quad) <= _area(out) <= 1.15 * _area(quad):
+        return quad
+    return out
 
 
 def _edge_support(region: np.ndarray, quad: np.ndarray, samples: int = 120, inset: float = 5.0) -> np.ndarray:
