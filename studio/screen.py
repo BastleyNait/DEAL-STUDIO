@@ -1,4 +1,5 @@
-"""Pone el fondo de pantalla de REVOLT en la laptop recortada.
+"""Pone el fondo de pantalla de REVOLT en la laptop recortada, como el
+escritorio de Windows prendido (ver desktop.py).
 
 Se busca el borde de la pantalla y se le pega el fondo de REVOLT con la
 perspectiva de la foto, tenga lo que tenga (Windows, la BIOS, o el mismo fondo
@@ -272,6 +273,14 @@ def _paste(rgba: np.ndarray, quad: np.ndarray, wall: np.ndarray) -> np.ndarray |
     cw = min(ww, int(wh * ratio))
     x0 = (ww - cw) // 2
     src = wall[:, x0 : x0 + cw]
+    # Como el escritorio de Windows prendido (barra de tareas, íconos, reflejo).
+    # Si algo falla, va el fondo solo.
+    try:
+        from .desktop import windows_desktop
+
+        src = windows_desktop(np.ascontiguousarray(src))
+    except Exception as err:  # noqa: BLE001
+        print(f"  (no se pudo armar el escritorio: {err})")
     sh, sw = src.shape[:2]
     corners = np.array([[0, 0], [sw - 1, 0], [sw - 1, sh - 1], [0, sh - 1]], float)
     t = ProjectiveTransform()
