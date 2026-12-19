@@ -105,6 +105,17 @@ class Cutter:
         return Cutout(_png(with_wallpaper), rgba.width, rgba.height, note, plain_png=plain)
 
 
+def from_plain(plain_png: bytes) -> Cutout:
+    """Rearma un flyer desde un recorte ya hecho (sin fondo en la pantalla),
+    para cuando la foto original ya no existe: solo se vuelve a poner la
+    pantalla, sin pasar por el modelo."""
+    rgba = Image.open(io.BytesIO(plain_png)).convert("RGBA")
+    with_wallpaper = _wallpaper(rgba)
+    if with_wallpaper is None:
+        return Cutout(plain_png, rgba.width, rgba.height, None)
+    return Cutout(_png(with_wallpaper), rgba.width, rgba.height, None, plain_png=plain_png)
+
+
 def _png(image: Image.Image) -> bytes:
     out = io.BytesIO()
     image.save(out, "PNG", optimize=True)

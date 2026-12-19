@@ -23,7 +23,7 @@ class Supabase:
         return res.json() if res.content else None
 
     def next_queued(self) -> dict | None:
-        rows = self._rest("GET", "flyers?status=eq.queued&order=created_at.asc&limit=1&select=id,source_url,attempts")
+        rows = self._rest("GET", "flyers?status=eq.queued&order=created_at.asc&limit=1&select=id,source_url,attempts,cutout_plain_url,cover_product_id")
         return rows[0] if rows else None
 
     def claim(self, flyer: dict) -> bool:
@@ -81,3 +81,16 @@ class Supabase:
             },
             headers={"Prefer": "resolution=merge-duplicates"},
         )
+
+    def refresh_store_cover(self, flyer_id: str) -> str:
+        """Vuelve a armar el flyer y reemplaza su foto en la tienda (lo mismo
+        que "Actualizar en la tienda" del dashboard). Devuelve el slug."""
+        res = self._http.post(
+            f"{self.url}/functions/v1/publish-deal",
+            json={"action": "flyer-set-cover", "id": flyer_id},
+            timeout=120,
+        )
+        data = res.json() if res.content else {}
+        if not res.ok:
+            raise RuntimeError(data.get("error") or f"{res.status_code} {res.text[:200]}")
+        return (data.get("data") or {}).get("slug", "")

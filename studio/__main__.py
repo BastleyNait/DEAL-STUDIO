@@ -15,7 +15,7 @@ from pathlib import Path
 import requests
 from dotenv import load_dotenv
 
-from .cutout import Cutter
+from .cutout import Cutter, from_plain
 from .supabase_api import Supabase
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -84,13 +84,28 @@ def serve() -> None:
             t = time.time()
             try:
                 photo = requests.get(flyer["source_url"], timeout=60)
-                photo.raise_for_status()
-                result = cutter.cut(photo.content)
+                if photo.status_code == 404 and flyer.get("cutout_plain_url"):
+                    # La foto original ya no está (se cambió en la tienda): se
+                    # rearma la pantalla sobre el recorte que ya había.
+                    plain = requests.get(flyer["cutout_plain_url"], timeout=60)
+                    plain.raise_for_status()
+                    result = from_plain(plain.content)
+                    log(f"Flyer {flyer['id'][:8]}: la foto original ya no existe, uso el recorte anterior")
+                else:
+                    photo.raise_for_status()
+                    result = cutter.cut(photo.content)
                 cutout_url = db.upload_cutout(flyer["id"], result.png)
                 plain_url = db.upload_cutout(flyer["id"], result.plain_png, "-sin-fondo") if result.plain_png else None
                 db.finish(flyer["id"], cutout_url, result.note, plain_url)
                 screen = "con fondo REVOLT" if plain_url else "pantalla no encontrada"
                 log(f"Flyer {flyer['id'][:8]} recortado en {time.time() - t:.1f}s ({screen})" + (f" — ojo: {result.note}" if result.note else ""))
+                # Si ya estaba en la tienda, se reemplaza ahí solo, sin pasar por el dashboard.
+                if flyer.get("cover_product_id"):
+                    try:
+                        slug = db.refresh_store_cover(flyer["id"])
+                        log(f"Flyer {flyer['id'][:8]} actualizado en la tienda ({slug})")
+                    except Exception as err:  # noqa: BLE001
+                        log(f"Flyer {flyer['id'][:8]}: no se pudo actualizar en la tienda: {err}")
             except Exception as err:  # noqa: BLE001
                 log(f"Flyer {flyer['id'][:8]} falló: {err}")
                 try:
