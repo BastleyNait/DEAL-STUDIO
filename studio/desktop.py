@@ -5,8 +5,9 @@ tareas (inicio, búsqueda, apps, la hora con la fecha del día) y dos íconos en
 el escritorio, para que se vea como una laptop prendida de verdad y no como
 una imagen pegada. Encima, un reflejo suave de vidrio.
 
-Todo se dibuja (no hay capturas de pantalla): los íconos son formas simples
-con los colores de siempre, a escala del alto de la pantalla.
+Los íconos de apps salen de assets/iconos (PNG con transparencia); la barra,
+los íconos de la bandeja y el texto se dibujan, a escala del alto de la
+pantalla. Si falta un PNG, se dibuja una versión simple.
 """
 from __future__ import annotations
 
@@ -17,6 +18,29 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 FONTS = Path("C:/Windows/Fonts")
+ICONS = Path(__file__).parent / "assets" / "iconos"
+_icon_cache: dict[str, Image.Image] = {}
+
+
+def _icon(name: str) -> Image.Image | None:
+    """Un ícono de assets/iconos (PNG con transparencia), o None si no está."""
+    if name not in _icon_cache:
+        try:
+            _icon_cache[name] = Image.open(ICONS / f"{name}.png").convert("RGBA")
+        except OSError:
+            return None
+    return _icon_cache[name]
+
+
+def _paste_icon(layer: Image.Image, name: str, x: float, cy: float, s: float) -> bool:
+    """Pega el ícono centrado en (x, cy), que entre en un cuadrado de lado s."""
+    img = _icon(name)
+    if img is None:
+        return False
+    k = s / max(img.size)
+    w, h = max(1, round(img.width * k)), max(1, round(img.height * k))
+    layer.alpha_composite(img.resize((w, h), Image.LANCZOS), (round(x - w / 2), round(cy - h / 2)))
+    return True
 
 
 def _font(size: float, bold: bool = False) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
@@ -69,7 +93,8 @@ def _taskbar(layer: Image.Image, d: ImageDraw.ImageDraw, W: int, H: int, u: floa
 
     # Centro: inicio, búsqueda y apps ancladas.
     search_w = 190 * u
-    apps = [_start, None, _task_view, _folder, _browser, _store, _mail]
+    # Como la barra de Windows 11: inicio, búsqueda, vista de tareas y apps.
+    apps = [_start, None, _task_view, "copilot", "explorador", "edge", "tienda", "outlook"]
     gap = 44 * u
     total = gap * (len(apps) - 1) + search_w + 14 * u
     x = W / 2 - total / 2
@@ -78,7 +103,11 @@ def _taskbar(layer: Image.Image, d: ImageDraw.ImageDraw, W: int, H: int, u: floa
             _search(d, x - s / 2 + 4 * u, cy, search_w, u)
             x += search_w + 14 * u
             continue
-        draw_icon(d, x, cy, s)
+        if isinstance(draw_icon, str):
+            if not _paste_icon(layer, draw_icon, x, cy, s * 1.05):
+                _FALLBACK[draw_icon](d, x, cy, s)
+        else:
+            draw_icon(d, x, cy, s)
         x += gap
 
     # Izquierda: el clima.
@@ -220,10 +249,11 @@ def _desktop_icons(layer: Image.Image, d: ImageDraw.ImageDraw, u: float) -> None
     s = 44 * u
     x = 52 * u
     f = _font(12.5 * u)
-    labels = [("Papelera de\nreciclaje", _recycle_bin), ("Microsoft Edge", _browser)]
+    labels = [("Papelera de\nreciclaje", "papelera"), ("Microsoft Edge", "edge")]
     y = 46 * u
-    for label, draw_icon in labels:
-        draw_icon(d, x, y, s)
+    for label, name in labels:
+        if not _paste_icon(layer, name, x, y, s):
+            _FALLBACK[name](d, x, y, s)
         # Texto blanco con sombra, centrado bajo el ícono, como en Windows.
         ty = y + s * 0.62
         for line in label.split("\n"):
@@ -241,6 +271,17 @@ def _recycle_bin(d: ImageDraw.ImageDraw, x: float, cy: float, s: float) -> None:
     d.rectangle([x - s * 0.38, cy - s * 0.4, x + s * 0.38, cy - s * 0.32], fill=(220, 240, 250, 230))
     d.ellipse([x - s * 0.14, cy - s * 0.06, x + s * 0.14, cy + s * 0.22], outline=(60, 150, 220, 255),
               width=max(1, round(s * 0.06)))
+
+
+# Si falta un PNG de assets/iconos, se dibuja una versión simple.
+_FALLBACK = {
+    "copilot": _browser,
+    "explorador": _folder,
+    "edge": _browser,
+    "tienda": _store,
+    "outlook": _mail,
+    "papelera": _recycle_bin,
+}
 
 
 # ---- Reflejo de vidrio ---------------------------------------------------------------
